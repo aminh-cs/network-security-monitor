@@ -104,3 +104,68 @@ def test_analyzer_includes_packet_timestamps(tmp_path):
         (100.0, "192.168.1.10"),
         (102.0, "192.168.1.10"),
     ]
+
+
+def test_analyze_icmpv6_packet_is_classified_as_icmpv6(tmp_path):
+    from scapy.layers.inet6 import ICMPv6EchoRequest
+
+    packets = [
+        Ether()
+        / IPv6(src="2001:db8::1", dst="2001:db8::2")
+        / ICMPv6EchoRequest()
+    ]
+
+    pcap_path = tmp_path / "icmpv6.pcap"
+    wrpcap(str(pcap_path), packets)
+
+    result = analyze_pcap(pcap_path)
+
+    assert result["protocol_counts"] == {"ICMPv6": 1}
+
+
+def test_streaming_result_matches_whole_file_read(tmp_path):
+    # The streaming reader must report exactly what reading the
+    # whole capture at once would: same totals, protocols, and IPs.
+    from collections import Counter
+
+    from scapy.all import ICMP, rdpcap
+
+    packets = []
+    for index in range(50):
+        packets.append(
+            Ether()
+            / IP(src=f"192.0.2.{index % 5}", dst="198.51.100.20")
+            / TCP(sport=40000 + index, dport=443, flags="S")
+        )
+    for index in range(30):
+        packets.append(
+            Ether()
+            / IP(src="192.0.2.99", dst="198.51.100.53")
+            / UDP(sport=53000 + index, dport=53)
+        )
+    for index in range(10):
+        packets.append(
+            Ether()
+            / IP(src="192.0.2.50", dst="198.51.100.1")
+            / ICMP()
+        )
+    for index, packet in enumerate(packets):
+        packet.time = 1_700_000_000.0 + index
+
+    pcap_path = tmp_path / "mixed.pcap"
+    wrpcap(str(pcap_path), packets)
+
+    result = analyze_pcap(pcap_path)
+
+    whole_file = rdpcap(str(pcap_path))
+    expected_sources = Counter(
+        packet[IP].src for packet in whole_file if IP in packet
+    )
+
+    assert result["total_packets"] == len(whole_file) == 90
+    assert result["protocol_counts"] == {"ICMP": 10, "TCP": 50, "UDP": 30}
+    assert result["source_packet_counts"] == dict(
+        sorted(expected_sources.items())
+    )
+    assert len(result["timestamped_sources"]) == 90
+    assert len(result["connection_attempts"]) == 50
